@@ -9,11 +9,14 @@ import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Comparator;
+import java.util.Optional;
 import java.util.Scanner;
 
 import ro.ubm.sd.common.Args;
 import ro.ubm.sd.common.Discovery;
 import ro.ubm.sd.common.Header;
+import ro.ubm.sd.common.Member;
 import ro.ubm.sd.common.Protocol;
 
 public final class Client {
@@ -32,7 +35,7 @@ public final class Client {
                 .map(c -> "[client] coordonator descoperit: " + c)
                 .orElse("[client] niciun coordonator descoperit in " + DISCOVERY_WAIT_MS / 1000 + " s"));
 
-        System.out.println("[client] comenzi: put <host:port> <fisier>, get <host:port> <nume> <destinatie>, exit");
+        System.out.println("[client] comenzi: put <host:port> <fisier>, get <host:port> <nume> <destinatie>, nodes, exit");
         Scanner sc = new Scanner(System.in);
         while (true) {
             System.out.print("> ");
@@ -61,6 +64,7 @@ public final class Client {
                             get(p[1], p[2], Path.of(p[3]));
                         }
                     }
+                    case "nodes" -> nodes(discovery);
                     default -> System.out.println("comanda necunoscuta: " + p[0]);
                 }
             } catch (IOException | RuntimeException e) {
@@ -120,14 +124,37 @@ public final class Client {
         }
     }
 
+    private static void nodes(Discovery discovery) throws IOException {
+        Optional<Member> c = discovery.coordinator();
+        if (c.isEmpty()) {
+            System.out.println("niciun coordonator cunoscut");
+            return;
+        }
+        try (Socket s = connect(new InetSocketAddress(c.get().adresa(), c.get().port()))) {
+            Protocol.writeHeader(new DataOutputStream(s.getOutputStream()), Header.nodes());
+            Header r = Protocol.readHeader(new DataInputStream(s.getInputStream()));
+            if (!r.tip().equals("NODES") || r.noduri() == null) {
+                System.out.println(describe(r));
+                return;
+            }
+            r.noduri().stream()
+                    .sorted(Comparator.comparing(Member::id))
+                    .forEach(m -> System.out.printf("%-4s %s:%d%s%n", m.id(), m.adresa().getHostAddress(), m.port(),
+                            m.coordonator() ? "  coordonator" : ""));
+        }
+    }
+
     private static Socket connect(String hostPort) throws IOException {
         int i = hostPort.lastIndexOf(':');
         if (i < 0) {
             throw new IllegalArgumentException("adresa trebuie sa fie host:port, nu " + hostPort);
         }
+        return connect(new InetSocketAddress(hostPort.substring(0, i), Integer.parseInt(hostPort.substring(i + 1))));
+    }
+
+    private static Socket connect(InetSocketAddress addr) throws IOException {
         Socket s = new Socket();
-        s.connect(new InetSocketAddress(hostPort.substring(0, i), Integer.parseInt(hostPort.substring(i + 1))),
-                CONNECT_TIMEOUT_MS);
+        s.connect(addr, CONNECT_TIMEOUT_MS);
         return s;
     }
 
