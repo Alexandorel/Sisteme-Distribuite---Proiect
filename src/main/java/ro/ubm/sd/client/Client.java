@@ -11,14 +11,27 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Scanner;
 
+import ro.ubm.sd.common.Args;
+import ro.ubm.sd.common.Discovery;
 import ro.ubm.sd.common.Header;
 import ro.ubm.sd.common.Protocol;
 
 public final class Client {
 
     private static final int CONNECT_TIMEOUT_MS = 3000;
+    private static final long DISCOVERY_WAIT_MS = 3000; // discovery target from docs/cerinte.md
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws IOException, InterruptedException {
+        Discovery discovery = Discovery.fromArgs(new Args(args), null, msg -> System.out.println("[client] " + msg));
+        discovery.start();
+        long deadline = System.currentTimeMillis() + DISCOVERY_WAIT_MS;
+        while (discovery.coordinator().isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(100);
+        }
+        System.out.println(discovery.coordinator()
+                .map(c -> "[client] coordonator descoperit: " + c)
+                .orElse("[client] niciun coordonator descoperit in " + DISCOVERY_WAIT_MS / 1000 + " s"));
+
         System.out.println("[client] comenzi: put <host:port> <fisier>, get <host:port> <nume> <destinatie>, exit");
         Scanner sc = new Scanner(System.in);
         while (true) {
