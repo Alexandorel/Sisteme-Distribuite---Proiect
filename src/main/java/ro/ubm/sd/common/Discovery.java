@@ -1,12 +1,14 @@
-package ro.ubm.sd.node;
+package ro.ubm.sd.common;
 
 import java.io.IOException;
 import java.net.DatagramPacket;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.MulticastSocket;
 import java.net.NetworkInterface;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -15,31 +17,41 @@ import java.util.function.Consumer;
 import com.google.gson.Gson;
 import com.google.gson.JsonParseException;
 
-import ro.ubm.sd.common.Hello;
-import ro.ubm.sd.common.Member;
-
-/** UDP multicast discovery: announces this node every second and records the nodes it hears. */
-final class Discovery {
+/**
+ * UDP multicast discovery: records the nodes it hears and, for a storage node,
+ * announces this node every second. The client only listens.
+ */
+public final class Discovery {
 
     private static final Gson GSON = new Gson();
     private static final long INTERVAL_MS = 1000; // see docs/cerinte.md: 3 s target tolerates 2 lost HELLOs
 
-    private final String id;
-    private final int tcpPort;
+    private final Hello self; // null = listen only (client)
     private final InetSocketAddress group;
     private final NetworkInterface netIf;
     private final Consumer<String> log;
     private final Map<String, Member> members = new ConcurrentHashMap<>();
 
-    Discovery(String id, int tcpPort, InetSocketAddress group, NetworkInterface netIf, Consumer<String> log) {
-        this.id = id;
-        this.tcpPort = tcpPort;
+    private Discovery(Hello self, InetSocketAddress group, NetworkInterface netIf, Consumer<String> log) {
+        this.self = self;
         this.group = group;
         this.netIf = netIf;
         this.log = log;
     }
 
-    void start() throws IOException {
+    /** Reads --group, --mport and the optional --if; self == null means listen only. */
+    public static Discovery fromArgs(Args a, Hello self, Consumer<String> log) throws IOException {
+        InetSocketAddress group = new InetSocketAddress(InetAddress.getByName(a.get("group", "230.0.0.1")),
+                Integer.parseInt(a.get("mport", "4446")));
+        String ifName = a.get("if");
+        NetworkInterface netIf = ifName == null ? null : NetworkInterface.getByName(ifName);
+        if (ifName != null && netIf == null) {
+            throw new IllegalArgumentException("Interfata de retea inexistenta: " + ifName);
+        }
+        return new Discovery(self, group, netIf, log);
+    }
+
+    public void start() throws IOException {
         MulticastSocket socket = new MulticastSocket(group.getPort());
         socket.setTimeToLive(1);
         if (netIf != null) {
@@ -49,15 +61,17 @@ final class Discovery {
         log.accept("descoperire: grup " + group.getAddress().getHostAddress() + ":" + group.getPort()
                 + (netIf != null ? ", interfata " + netIf.getName() : ""));
 
-        byte[] hello = GSON.toJson(Hello.of(id, tcpPort)).getBytes(StandardCharsets.UTF_8);
-        Executors.newSingleThreadScheduledExecutor().scheduleAtFixedRate(() -> {
-            // an exception escaping here would silently cancel all future announcements
-            try {
-                socket.send(new DatagramPacket(hello, hello.length, group));
-            } catch (IOException e) {
-                log.accept("descoperire: trimitere HELLO esuata: " + e.getMessage());
-            }
-        }, 0, INTERVAL_MS, TimeUnit.MILLISECONDS);
+        if (self != null) {
+            byte[] hello = GSON.toJson(self).getBytes(StandardCharsets.UTF_8);
+            Executors.newSingleThreadScheduledExecutor().scheduleAtFixedRate(() -> {
+                // an exception escaping here would silently cancel all future announcements
+                try {
+                    socket.send(new DatagramPacket(hello, hello.length, group));
+                } catch (IOException e) {
+                    log.accept("descoperire: trimitere HELLO esuata: " + e.getMessage());
+                }
+            }, 0, INTERVAL_MS, TimeUnit.MILLISECONDS);
+        }
 
         Thread receiver = new Thread(() -> {
             try {
@@ -68,6 +82,11 @@ final class Discovery {
         }, "descoperire");
         receiver.setDaemon(true);
         receiver.start();
+    }
+
+    /** A node that announced itself as coordinator, if one has been heard. */
+    public Optional<Member> coordinator() {
+        return members.values().stream().filter(Member::coordonator).findFirst();
     }
 
     private void receiveLoop(MulticastSocket socket) throws IOException {
@@ -87,12 +106,13 @@ final class Discovery {
                 log.accept("descoperire: datagrama ignorata de la " + p.getAddress().getHostAddress());
                 continue;
             }
-            if (h.id().equals(id)) {
+            if (self != null && h.id().equals(self.id())) {
                 continue; // multicast loopback delivers our own HELLO too
             }
-            Member m = new Member(h.id(), p.getAddress(), h.port(), System.currentTimeMillis());
+            Member m = new Member(h.id(), p.getAddress(), h.port(), Boolean.TRUE.equals(h.coordonator()),
+                    System.currentTimeMillis());
             if (members.put(m.id(), m) == null) {
-                log.accept("nod nou descoperit: " + m);
+                log.accept("nod nou descoperit: " + m + (m.coordonator() ? " (coordonator)" : ""));
             }
         }
     }
