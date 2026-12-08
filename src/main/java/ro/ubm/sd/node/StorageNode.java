@@ -11,6 +11,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -20,6 +22,7 @@ import ro.ubm.sd.common.Args;
 import ro.ubm.sd.common.Discovery;
 import ro.ubm.sd.common.Header;
 import ro.ubm.sd.common.Hello;
+import ro.ubm.sd.common.Member;
 import ro.ubm.sd.common.Protocol;
 
 
@@ -29,12 +32,18 @@ public final class StorageNode {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
 
     private final String id;
+    private final int port;
+    private final boolean coordinator;
     private final Path dir;
+    private final Discovery discovery;
     private final Set<String> uploading = ConcurrentHashMap.newKeySet();
 
-    private StorageNode(String id, Path dir) {
+    private StorageNode(String id, int port, boolean coordinator, Path dir, Args a) throws IOException {
         this.id = id;
+        this.port = port;
+        this.coordinator = coordinator;
         this.dir = dir;
+        this.discovery = Discovery.fromArgs(a, Hello.of(id, port, coordinator), msg -> log("%s", msg));
     }
 
     public static void main(String[] args) throws IOException {
@@ -47,12 +56,11 @@ public final class StorageNode {
 
         Files.createDirectories(dir);
 
-        StorageNode node = new StorageNode(id, dir);
-        Discovery discovery = Discovery.fromArgs(a, Hello.of(id, port, coordinator), msg -> node.log("%s", msg));
+        StorageNode node = new StorageNode(id, port, coordinator, dir, a);
         try (ServerSocket server = new ServerSocket(port)) {
             String rol = coordinator ? "coordonator" : "nod de stocare";
             node.log("pornit: port %d, director %s, rol: %s", port, dir, rol);
-            discovery.start();
+            node.discovery.start();
             node.serve(server);
         }
     }
@@ -73,6 +81,7 @@ public final class StorageNode {
             switch (h.tip()) {
                 case "PUT" -> handlePut(h, in, out);
                 case "GET" -> handleGet(h, out);
+                case "NODES" -> handleNodes(s, out);
                 default -> {
                     Protocol.writeHeader(out, Header.error("tip necunoscut: " + h.tip()));
                     log("%s -> ERROR tip necunoscut", h.tip());
@@ -155,6 +164,14 @@ public final class StorageNode {
         }
         out.flush();
         log("GET %s (%d octeti) -> FILE", nume, size);
+    }
+
+    // Discovery leaves this node out of its table; the local address is the one the client reached us on.
+    private void handleNodes(Socket s, DataOutputStream out) throws IOException {
+        List<Member> noduri = new ArrayList<>(discovery.members());
+        noduri.add(new Member(id, s.getLocalAddress(), port, coordinator, System.currentTimeMillis()));
+        Protocol.writeHeader(out, Header.nodes(noduri));
+        log("NODES -> %d noduri", noduri.size());
     }
 
     // Names come from the network: reject anything that could escape dir or clash with .part files.

@@ -7,6 +7,7 @@ import java.net.InetSocketAddress;
 import java.net.MulticastSocket;
 import java.net.NetworkInterface;
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -82,6 +83,11 @@ public final class Discovery {
         }, "descoperire");
         receiver.setDaemon(true);
         receiver.start();
+    }
+
+    /** The nodes heard so far, without this node itself. */
+    public Collection<Member> members() {
+        return members.values();
     }
 
     /** A node that announced itself as coordinator, if one has been heard. */
