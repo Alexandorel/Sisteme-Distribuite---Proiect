@@ -4,6 +4,9 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Files;
@@ -42,6 +45,13 @@ public final class StorageNode {
         int port = Integer.parseInt(a.require("port"));
         Path dir = Path.of(a.require("dir"));
         boolean coordinator = a.has("coordinator");
+        InetSocketAddress group = new InetSocketAddress(InetAddress.getByName(a.get("group", "230.0.0.1")),
+                Integer.parseInt(a.get("mport", "4446")));
+        String ifName = a.get("if");
+        NetworkInterface netIf = ifName == null ? null : NetworkInterface.getByName(ifName);
+        if (ifName != null && netIf == null) {
+            throw new IllegalArgumentException("Interfata de retea inexistenta: " + ifName);
+        }
 
         Files.createDirectories(dir);
 
@@ -49,6 +59,7 @@ public final class StorageNode {
         try (ServerSocket server = new ServerSocket(port)) {
             String rol = coordinator ? "coordonator" : "nod de stocare";
             node.log("pornit: port %d, director %s, rol: %s", port, dir, rol);
+            new Discovery(id, port, group, netIf, msg -> node.log("%s", msg)).start();
             node.serve(server);
         }
     }
